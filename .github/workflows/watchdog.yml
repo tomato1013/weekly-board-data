@@ -1,0 +1,62 @@
+# 看門狗：每天檢查一次看板的資料有沒有更新，太久沒更新就讓這個工作「失敗」，GitHub 會自動寄信給你。
+#
+# 用法：把這個檔案放進放 snapshot.json 的那個倉庫，路徑是 .github/workflows/watchdog.yml。
+#   請你自己在 GitHub 網頁上新增（Add file → Create new file），因為通知會寄給建立這個檔案的人。
+#   上傳快照用的權杖不需要、也不應該有修改這個檔案的權限（Workflows）。
+#
+# 它只看得到 snapshot.json 裡沒有加密的兩個時間，看不到也不需要密碼、持倉或任何金鑰：
+#   generated_at     這份檔案是什麼時候產生的
+#   last_full_sync   最後一次和 OKX 完整同步成功是什麼時候（檔案是新的，不代表同步成功）
+#
+# 收信設定：GitHub 右上角頭像 → Settings → Notifications → Actions，選 Email，並勾選只通知失敗。
+# 想試試看會不會收到信：Actions → 點這個工作的名稱 → Run workflow，把天數改成 0，這次就一定會失敗。
+# 公開倉庫連續 60 天沒有任何更新時，GitHub 會停用排程。每週上傳快照就算更新；真的停這麼久，前面已經寄過很多次信了。
+
+name: 定投太久沒更新，請讓 Mac 連上熱點
+
+on:
+  schedule:
+    - cron: "23 1 * * *"        # 每天 01:23 UTC，就是台北 09:23（避開整點，比較不會延遲）
+  workflow_dispatch:
+    inputs:
+      max_days:
+        description: 超過幾天沒更新就算失敗
+        default: "8"
+
+permissions:
+  contents: read                # 只能讀這個倉庫
+
+jobs:
+  check:
+    name: 超過 8 天沒有同步
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 讀 snapshot.json 的兩個公開時間
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAX_DAYS: ${{ inputs.max_days || '8' }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/contents/snapshot.json" -H "Accept: application/vnd.github.raw+json" > snapshot.json
+          python3 - <<'PY'
+          import datetime as dt, json, os, sys
+
+          now, limit = dt.datetime.now(dt.timezone.utc), float(os.environ["MAX_DAYS"])
+          public = json.load(open("snapshot.json"))
+          problems = []
+          for key, name in (("generated_at", "看板的資料"), ("last_full_sync", "和 OKX 的完整同步")):
+              if not public.get(key):
+                  problems.append(f"{name}：還沒有成功過。")
+                  continue
+              days = (now - dt.datetime.fromisoformat(public[key].replace("Z", "+00:00"))).total_seconds() / 86400
+              print(f"{name}：{days:.1f} 天前")
+              if days > limit:
+                  problems.append(f"{name}已經 {days:.0f} 天沒有更新。")
+              elif days < -0.1:
+                  problems.append(f"{name}的時間在未來（{public[key]}），請檢查 Mac 的日期與時間。")
+          if problems:
+              text = "".join(problems) + "請把 Mac 打開、連上手機熱點，等它跑完。超過 14 天沒有連線，沒綁 IP 的 OKX 交易金鑰會失效。"
+              print(f"::error title=該讓 Mac 連線了::{text}")
+              sys.exit(1)
+          print("一切正常。")
+          PY
